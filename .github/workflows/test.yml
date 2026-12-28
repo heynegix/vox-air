@@ -1,0 +1,33 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: pip install --no-deps voxcpm==2.0.3
+      - run: ruff check --select F,E9 voxair tests
+      - run: python -m pytest -q
+      # There is no GPU here, so this only shows that the start script reaches the server.
+      - run: python -m voxair --help
+      - name: Check the Windows installer's syntax
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $e = $null
+          [void][Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$e)
+          if ($e) { $e; exit 1 }

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VOX Air</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1><img src="icon.svg" alt="" width="28" height="28"> VOX Air</h1>
+    <span id="gpu" class="soft"></span>
+  </header>
+  <p id="notice" class="notice" role="alert" hidden></p>
+
+  <section id="job" class="card" aria-live="polite" hidden>
+    <h2><span id="job-name"></span>をつくっています</h2>
+    <p id="job-title"></p>
+    <progress id="job-bar" max="1" value="0"></progress>
+    <p class="soft"><span id="job-step"></span> <span id="job-text"></span></p>
+    <p id="job-error" class="notice" hidden></p>
+    <p class="soft">このページは閉じても大丈夫です。VOX Airの黒い画面は開いたままにしてください。</p>
+    <div class="row">
+      <button id="job-resume" class="main" hidden>再開</button>
+      <button id="job-stop">いったん止める</button>
+      <button id="job-discard" class="quiet">やめて消す</button>
+    </div>
+  </section>
+
+  <main id="talk" class="card" hidden>
+    <h2>話す</h2>
+    <label for="voice">声</label>
+    <div class="row">
+      <select id="voice"></select>
+      <button id="voice-play" title="見本を聞く">▶ 見本</button>
+      <button id="voice-edit">編集</button>
+    </div>
+    <form id="editor" class="inner" hidden>
+      <label for="edit-name">名前</label>
+      <input id="edit-name" maxlength="40" required>
+      <div class="row">
+        <button class="main">保存</button>
+        <button type="button" id="edit-cancel">閉じる</button>
+        <button type="button" id="edit-delete" class="danger">この声を消す</button>
+      </div>
+    </form>
+
+    <div class="two">
+      <div><label for="mic">マイク</label><select id="mic"></select></div>
+      <div><label for="speaker">声の出力先</label><select id="speaker"></select></div>
+    </div>
+    <p class="soft" id="cable-hint">DiscordやVRChatで使うには、VB-CABLEなどの仮想マイクを出力先に選びます。<a href="https://vb-audio.com/Cable/" target="_blank" rel="noreferrer">VB-CABLE（別のソフト）</a></p>
+
+    <div class="row">
+      <button id="start" class="main big">変換をはじめる</button>
+      <label class="check"><input type="checkbox" id="mute"> ミュート</label>
+      <label class="check"><input type="checkbox" id="monitor"> 自分でも聞く</label>
+    </div>
+    <div class="meter" aria-hidden="true"><div id="level"></div><div id="gate-line" hidden></div></div>
+    <p class="soft" id="status" role="status">止まっています</p>
+
+    <h3>音の調整</h3>
+    <div class="two">
+      <div>
+        <label for="key">声の高さ <output id="key-text"></output></label>
+        <input id="key" type="range" min="-24" max="24" step="1">
+        <button id="key-auto" class="small">自動の値に戻す</button>
+      </div>
+      <div>
+        <label for="gate">ノイズゲート <output id="gate-text"></output></label>
+        <input id="gate" type="range" min="0" max="80" step="1" value="0">
+        <button id="gate-auto" class="small">自動で合わせる</button>
+        <p class="soft" id="gate-note" role="status"></p>
+      </div>
+    </div>
+    <details>
+      <summary>くわしい設定</summary>
+      <div class="two">
+        <div><label for="timing">遅れ</label>
+          <select id="timing"><option value="fast">短くする</option><option value="steady">安定を優先</option></select></div>
+        <div><label for="sound">音の仕上げ</label>
+          <select id="sound"><option value="clean">雑音カット＋なめらか</option><option value="smoother">なめらか・強</option><option value="smooth">なめらか・弱</option><option value="plain">そのまま</option></select></div>
+        <div><label for="loudness">声の大きさ</label>
+          <select id="loudness"><option value="0.8">話し方に合わせる</option><option value="1">話し方に合わせる・強</option><option value="0.5">話し方に合わせる・弱</option><option value="0">いつも同じ</option></select>
+          <button id="usual" class="small">ふだんの声を覚え直す</button></div>
+        <div><label for="lively">抑揚</label>
+          <select id="lively"><option value="1">そのまま</option><option value="1.2">少し豊か</option><option value="1.4">豊か</option></select></div>
+        <div><label for="taps">タイピング・拍手の音</label>
+          <select id="taps"><option value="">出さない</option><option value="-8">出す・小さめ</option><option value="0">出す・そのまま</option><option value="6">出す・大きめ</option></select>
+          <p class="soft">マイクの音は通さず、似た音を作って鳴らします。</p></div>
+        <div><label for="breath">息と「サ行」</label>
+          <select id="breath"><option value="1">おさえる</option><option value="0">そのまま</option></select></div>
+      </div>
+      <dl id="numbers"></dl>
+    </details>
+  </main>
+
+  <section id="maker" class="card" hidden>
+    <h2>新しい声を登録</h2>
+    <ol class="steps"><li class="now">まねしたい声</li><li>あなたの声</li><li>つくる</li></ol>
+
+    <div class="page" id="page-voice">
+      <p>まねしたい声の音声を用意します。<b>1人だけが話している、20秒くらい</b>の音声を使ってください。雑音やBGMがないほど似ます。2分以上あると、もっと似ます。</p>
+      <div class="row">
+        <label class="button main">ファイルを選ぶ<input type="file" id="voice-file" accept="audio/*,video/mp4,video/webm" hidden></label>
+        <button id="voice-record">ここで録音する</button>
+      </div>
+      <p class="soft" id="voice-record-text" role="status"></p>
+      <audio id="voice-audio" controls hidden></audio>
+      <ul id="voice-result" class="results"></ul>
+      <label class="check"><input type="checkbox" id="consent"> 本人の声、または本人から許可を得た声です</label>
+      <div class="row"><button id="to-me" class="main" disabled>次へ</button><button id="maker-close" class="quiet">やめる</button></div>
+    </div>
+
+    <div class="page" id="page-me" hidden>
+      <p>次は<b>あなたの声</b>です。いつもの話し方で、下の文を読んでください（約10秒）。声の高さを自動で合わせるために使います。</p>
+      <blockquote>こんばんは。今日はどこに行く？ 新しいところ、もう見た？ 夜の海がきれいなんだって。先に行って待ってるから、ゆっくり来ていいよ。</blockquote>
+      <div><label for="maker-mic">マイク</label><select id="maker-mic"></select></div>
+      <div class="row"><button id="me-record" class="main">録音する</button></div>
+      <p class="soft" id="me-record-text" role="status"></p>
+      <audio id="me-audio" controls hidden></audio>
+      <ul id="me-result" class="results"></ul>
+      <div class="row"><button id="to-make" class="main" disabled>次へ</button><button id="back-voice">戻る</button></div>
+    </div>
+
+    <form class="page" id="page-make" hidden>
+      <label for="name">声の名前</label>
+      <input id="name" maxlength="40" required placeholder="例：低めの声">
+      <fieldset><legend>つくり方</legend>
+        <label class="check"><input type="radio" name="mode" value="fast" checked> <span><b>速い</b><br><span class="soft">空きVRAM <span id="need-fast"></span>以上</span></span></label>
+        <label class="check"><input type="radio" name="mode" value="small"> <span><b>省メモリ</b><br><span class="soft">空きVRAM <span id="need-small"></span>以上。時間は長くなります</span></span></label>
+      </fieldset>
+      <p id="need-note" class="warn" role="status"></p>
+      <p class="soft">初回だけ、AIモデルを約7GBダウンロードします。録音した音声は外部に送られず、完成すると消えます。</p>
+      <div class="row"><button class="main">つくりはじめる</button><button type="button" id="back-me">戻る</button></div>
+    </form>
+  </section>
+
+  <p class="center"><button id="add" hidden>＋ 新しい声を登録</button></p>
+  <footer class="soft">VOX Air <span id="version"></span>　変換も学習も、このPCの中だけで行います。他人の声を無断で使ったり、なりすましに使ったりしないでください。</footer>
+  <audio id="player" hidden></audio>
+  <script src="breath.js"></script>
+  <script src="live.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

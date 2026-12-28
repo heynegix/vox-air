@@ -1,0 +1,21 @@
+# voices, recordings and downloaded models never belong in the repository
+/data/
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.mp4
+*.pth
+*.pt
+*.safetensors
+*.npy
+*.npz
+*.index
+*.onnx
+/.venv/
+/.tools/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.env*
