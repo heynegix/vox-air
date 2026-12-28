@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# VOX Air installer for Linux. Everything stays inside this folder; run it again to repair or update.
+# VOX Air installer for Linux, run by start.sh the first time and after an update. Everything stays inside the VOX Air folder.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 fail() { printf '\n%s\n' "$1" >&2; exit 1; }
 
 [ "$(uname -m)" = x86_64 ] || fail "x86_64のLinuxが必要です。"
@@ -24,8 +24,9 @@ cuda=cu128; [ "$(echo "${gpu##*,}" | tr -d ' ' | cut -d. -f1)" -ge 7 ] || cuda=c
 echo "PyTorchを入れています（約3GB。数分かかります）…"
 "$uv" pip install -q --python .venv/bin/python torch==2.8.0 torchaudio==2.8.0 --index-url "https://download.pytorch.org/whl/$cuda"
 echo "そのほかの部品を入れています…"
-"$uv" pip install -q --python .venv/bin/python -r requirements.txt
+"$uv" pip install -q --python .venv/bin/python -r setup/requirements.txt
 "$uv" pip install -q --python .venv/bin/python --no-deps voxcpm==2.0.3
 .venv/bin/python -c "import torch; assert torch.cuda.is_available()" || fail "PyTorchからGPUを使えませんでした。NVIDIAのドライバーを新しくしてから、もう一度実行してください。"
 rm -rf .tools/cache
-printf '\n準備ができました。 ./start.sh で始められます。\n'
+cp setup/requirements.txt .venv/ready  # start.sh compares the two
+printf '\n準備ができました。\n'

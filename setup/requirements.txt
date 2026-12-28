@@ -1,4 +1,5 @@
-# torch and torchaudio are installed separately, because the right build depends on the GPU (see install.sh, install.ps1)
+# start.sh and start.bat run the installer again when this file changes.
+# install.sh and install.ps1 add torch 2.8.0, torchaudio 2.8.0 (the build depends on the GPU) and voxcpm 2.0.3.
 numpy==2.3.5
 scipy==1.17.1
 soundfile==0.14.0

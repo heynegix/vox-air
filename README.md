@@ -28,17 +28,17 @@ AMDやIntelのGPU、Macでは動きません。
 
 1. [NVIDIAのドライバー](https://www.nvidia.com/ja-jp/drivers/)を新しくします
 2. このページの「Code」→「Download ZIP」でダウンロードし、`C:\vox-air` のような短い場所に展開します
-3. `install.bat` をダブルクリックします
-4. `start.bat` をダブルクリックすると、ブラウザーが開きます
+3. `start.bat` をダブルクリックします。初回だけ必要なものが自動で入り（約7GB）、終わるとブラウザーが開きます
 
 ### Linux
 
 ```bash
-git clone <このリポジトリのURL> vox-air
+git clone https://github.com/heynegix/vox-air
 cd vox-air
-./install.sh
 ./start.sh
 ```
+
+初回だけ必要なものが自動で入ります（約7GB）。2回目からはすぐに始まります。
 
 ソフトもAIモデルも声も、すべてこのフォルダーの中に入ります。やめるときはフォルダーごと消すだけです。
 
@@ -84,7 +84,7 @@ NVIDIA L4（Linux）で測った値です。
 | 話していないのに音が出る | ノイズゲートの「自動で合わせる」を押す |
 | 「GPUのメモリが足りません」と出る | ゲームなどを閉じて「再開」を押す。声を作るには3.3GB以上の空きが必要です |
 | あまり似ない | 雑音のない、はっきり話している部分を使う。できれば2分以上の音声を使う |
-| うまく入らない | もう一度 `install.bat`（`install.sh`）を実行する |
+| うまく入らない | もう一度 `start.bat`（`start.sh`）を開く。直らなければ `.venv` フォルダーを消してから開く |
 
 ## しくみ
 
@@ -94,7 +94,15 @@ NVIDIA L4（Linux）で測った値です。
 
 サーバーは自分のPCからしか開けません（`127.0.0.1` だけで待ち受けます）。外と通信するのは、インストールのときと、AIモデルを初めてダウンロードするときだけです。
 
-開発用のテスト：`.venv/bin/python -m pytest`（先に `requirements-dev.txt` を入れます）
+## フォルダーの中身
+
+| 場所 | 中身 |
+| --- | --- |
+| `start.bat` / `start.sh` | これを開くと始まります（Windows / Linux） |
+| `voxair/` | 本体。`web/` が画面、`make/` が声づくり、`fx/` が音の仕上げ、`nets/` がAIの部品 |
+| `setup/` | 初回に自動で動くインストーラー |
+| `tests/` | 開発用のテスト（`python -m pytest tests`） |
+| `data/` | 作った声、録音、AIモデル（使い始めると作られます） |
 
 ## ライセンス
 
