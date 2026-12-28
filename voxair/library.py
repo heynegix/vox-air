@@ -106,11 +106,9 @@ def check_recording(kind, part):
     return out
 
 
-def new(name, mode):
+def new(name):
     """Turn the checked recordings into a creation job. Returns the id of the future voice."""
     name = clean_name(name)
-    if mode not in ("fast", "small"):
-        raise Problem("作り方を選んでください。")
     files = [UPLOADS / "voice.wav", UPLOADS / "me.wav"]
     if not files[0].is_file():
         raise Problem("先に、まねしたい声の音声を選んでください。")
@@ -121,5 +119,5 @@ def new(name, mode):
     work.mkdir(parents=True)
     for f in files:
         f.replace(work / f.name)
-    write(work / "job.json", dict(id=vid, name=name, mode=mode, created=int(time.time())))
+    write(work / "job.json", dict(id=vid, name=name, created=int(time.time())))
     return vid

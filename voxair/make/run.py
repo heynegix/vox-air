@@ -12,6 +12,7 @@ import time
 import traceback
 
 import numpy as np
+import psutil
 import soundfile as sf
 
 from .. import paths
@@ -21,7 +22,9 @@ from .say import Stop
 
 TRY = 8         # lines spoken before deciding how to copy
 ENOUGH = 120    # seconds of real speech that need no growing
-STEPS = 3000
+LINES = 54      # lines to read; twice as many gave no better voice
+STEPS = 1000    # likeness and clarity stop improving after about 500
+LONG = 2000     # with minutes of real speech there is more to learn
 
 
 class Run:
@@ -130,8 +133,11 @@ class Run:
                 raise Stop("この音声からは、うまく声をまねできませんでした。はっきり話している、別の部分の音声で試してください。")
             self.save(mode=mode)
         folder = self.work / self.plan["mode"]
-        self.part("speak", ref, text, folder, 10 ** 6, self.plan["mode"], span=(.08, .95))
+        self.part("speak", ref, text, folder, LINES, self.plan["mode"], span=(.08, .95))
         self.part("listen", "lines", folder, span=(.95, 1))
+        if sum(map(good, heard(folder).values())) < LINES * .8:
+            self.part("speak", ref, text, folder, 2 * LINES, self.plan["mode"], span=(.5, .95))
+            self.part("listen", "lines", folder, span=(.95, 1))
         self.save(spoken=True)
 
     def rows(self):
@@ -168,12 +174,13 @@ class Run:
 
     def train(self):
         self.begin(5, "声を学習しています")
-        if not (self.work / "train" / f"step_{STEPS:05d}.safetensors").exists():
-            self.part("train", self.work / "rows", self.work / "train", STEPS, self.job["mode"])
+        steps = STEPS if self.grow else LONG
+        if not (self.work / "train" / "voice.safetensors").exists():
+            self.part("train", self.work / "rows", self.work / "train", steps)
 
-    def choose(self):
-        self.begin(6, "いちばん似ている段階を選んでいます")
-        self.part("choose", self.work)
+    def fit(self):
+        self.begin(6, "あなたの声で試しています")
+        self.part("fit", self.work)
 
     def finish(self):
         self.begin(7, "しあげています")
@@ -185,7 +192,7 @@ class Run:
         if (paths.VOICES / self.job["id"]).exists():  # stopped while cleaning up
             return shutil.rmtree(self.work, ignore_errors=True)
         self.grow = float(audio.speech(audio.read(self.work / "voice.wav")).sum()) / 100 < ENOUGH
-        for step in (self.download, self.prepare, self.speak, self.rows, self.train, self.choose, self.finish):
+        for step in (self.download, self.prepare, self.speak, self.rows, self.train, self.fit, self.finish):
             step()
 
 
@@ -197,7 +204,20 @@ def heard(folder):
     return json.loads((folder / "heard.json").read_text(encoding="utf-8"))
 
 
+def stay_with(parent):
+    """End together with VOX Air, even when it was closed by force."""
+    while psutil.pid_exists(parent) and os.getppid() == parent:
+        time.sleep(1)
+    for p in psutil.Process().children(recursive=True):
+        try:
+            p.kill()
+        except psutil.NoSuchProcess:
+            pass
+    os._exit(1)
+
+
 def main():
+    threading.Thread(target=stay_with, args=[os.getppid()], daemon=True).start()
     r = Run(sys.argv[1])
     try:
         r.all()

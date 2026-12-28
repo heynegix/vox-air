@@ -143,7 +143,7 @@ def create_app(live=None, port=8765):
         q = await request.json()
         if q.get("consent") is not True:
             raise HTTPException(400, "本人の声か、許可を得た声であることの確認が必要です。")
-        vid = library.new(str(q.get("name", "")), q.get("mode"))
+        vid = library.new(str(q.get("name", "")))
         maker.start(vid)
         return dict(id=vid)
 

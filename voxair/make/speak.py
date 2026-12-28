@@ -1,15 +1,19 @@
 """Read lines aloud in the voice of a short clip with VoxCPM2, in about 2.7 GB of GPU memory.
 
-usage: python -m voxair.make.speak REF.wav REF_TEXT OUTDIR COUNT continue|plain
+usage: python -m voxair.make.speak REF.wav REF_TEXT OUTDIR COUNT continue|plain [SHARE/SHARES]
+With enough free memory several readers share the lines: one reader keeps the GPU only a third busy.
 `continue` goes on from the reference and its transcript, which copies best; `plain` uses the sound only.
 Linear weights are kept as 8-bit integers and expanded while used; the audio codec runs on the CPU.
 """
 import contextlib
 import io
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
+import psutil
 import soundfile as sf
 import torch
 from torch import nn
@@ -87,24 +91,52 @@ def load():
     return m
 
 
+def readers(lines):
+    """How many readers fit, with a reserve for whatever else is running."""
+    gpu = (torch.cuda.mem_get_info()[0] / 2 ** 30 - 1) / 3.1
+    ram = (psutil.virtual_memory().available / 2 ** 30 - 2) / 6
+    return max(1, min(3, int(gpu), int(ram), (os.cpu_count() or 2) // 2, lines // 6))
+
+
 def main():
     ref, text, out, count, mode = sys.argv[1:6]
     out, count = Path(out), int(count)
     out.mkdir(parents=True, exist_ok=True)
     lines = [l for l in paths.LINES.read_text(encoding="utf-8").split("\n") if l.strip()][:count]
-    todo = [i for i in range(len(lines)) if not (out / f"{i}.wav").exists()]
+    missing = lambda: [i for i in range(len(lines)) if not (out / f"{i}.wav").exists()]
+    todo, helpers = missing(), []
     if not todo:
         return
+    if len(sys.argv) > 6:
+        k, n = map(int, sys.argv[6].split("/"))
+        mine = todo[k::n]
+    else:
+        n = readers(len(todo))
+        print("readers", n, flush=True)
+        helpers = [subprocess.Popen([sys.executable, "-u", "-m", "voxair.make.speak", *sys.argv[1:6], f"{k}/{n}"], cwd=paths.ROOT) for k in range(1, n)]
+        mine = todo[::n]
+    torch.set_num_threads(max(1, (os.cpu_count() or 2) // 2 // n))  # the audio codec works on the CPU
     m = load()
     known = {} if mode == "plain" else dict(prompt_wav_path=ref, prompt_text=Path(text).read_text(encoding="utf-8").strip())
-    for k, i in enumerate(todo):
-        progress((len(lines) - len(todo) + k) / len(lines), f"{len(lines) - len(todo) + k + 1} / {len(lines)} 文")
+
+    def read(i):
+        if len(sys.argv) <= 6:
+            done = len(lines) - len(missing())
+            progress(done / len(lines), f"{done + 1} / {len(lines)} 文")
         torch.manual_seed(i)
         with contextlib.redirect_stderr(io.StringIO()):
             y = np.asarray(m.generate(text=lines[i], reference_wav_path=ref, **known), "f").squeeze()
-        part = out / "part.wav"
-        sf.write(part, y, m.tts_model.sample_rate)
+        part = out / f"{i}.part"
+        sf.write(part, y, m.tts_model.sample_rate, format="WAV")
         part.replace(out / f"{i}.wav")
+
+    for i in mine:
+        read(i)
+    for p in helpers:
+        p.wait()
+    if len(sys.argv) <= 6:
+        for i in missing():  # a helper that ran out of memory leaves its lines to this one
+            read(i)
     print("peak MiB", torch.cuda.max_memory_reserved() >> 20)
 
 

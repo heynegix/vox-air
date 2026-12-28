@@ -127,12 +127,8 @@
     <form class="page" id="page-make" hidden>
       <label for="name">声の名前</label>
       <input id="name" maxlength="40" required placeholder="例：低めの声">
-      <fieldset><legend>つくり方</legend>
-        <label class="check"><input type="radio" name="mode" value="fast" checked> <span><b>速い</b><br><span class="soft">空きVRAM <span id="need-fast"></span>以上</span></span></label>
-        <label class="check"><input type="radio" name="mode" value="small"> <span><b>省メモリ</b><br><span class="soft">空きVRAM <span id="need-small"></span>以上。時間は長くなります</span></span></label>
-      </fieldset>
       <p id="need-note" class="warn" role="status"></p>
-      <p class="soft">初回だけ、AIモデルを約7GBダウンロードします。録音した音声は外部に送られず、完成すると消えます。</p>
+      <p class="soft">空きVRAMが<span id="need"></span>以上必要です。初回だけ、AIモデルを約7GBダウンロードします。録音した音声は外部に送られず、完成すると消えます。</p>
       <div class="row"><button class="main">つくりはじめる</button><button type="button" id="back-me">戻る</button></div>
     </form>
   </section>

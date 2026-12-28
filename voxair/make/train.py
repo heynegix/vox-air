@@ -1,10 +1,9 @@
-"""Fine-tune RVC v2's 48 kHz base voice. usage: python -m voxair.make.train ROWDIR OUTDIR STEPS fast|small
+"""Fine-tune RVC v2's 48 kHz base voice. usage: python -m voxair.make.train ROWDIR OUTDIR STEPS
 
-Networks, losses, batch size and optimizer are RVC's. What differs is where things live:
-- a batch is processed a few clips at a time and the gradients are added up before the step;
-- the generator never works together with the discriminators, and those take turns. The gradient that
-  reaches the generator through them is kept in between;
-- with `small`, weights at rest, gradient sums and the optimizer's memory stay in system memory.
+Networks, losses, batch size and optimizer are RVC's. To save memory the discriminators take turns: each one
+learns, hands back its gradient on the audio, and is done before the next begins.
+The result is a running average of the weights over the last few hundred steps. Single steps differ a lot in
+how much they sound like the target; the average is steadily as good as the best of them.
 Training can be stopped at any time and goes on from the last 250 steps.
 """
 import os
@@ -27,8 +26,10 @@ from ..nets import commons  # noqa: E402
 from ..nets.synthesizer import Discriminators, Synthesizer  # noqa: E402
 from .say import progress  # noqa: E402
 
-LR, DECAY, SAVES, REAL_SHARE = 1e-4, .999875, 4, .25
+LR, DECAY, BATCH, REAL_SHARE = 1e-4, .999875, 6, .25
 HOP, SEG = 480, 17280
+CALM = 10  # steps between updates of the average, which stays in system memory
+ROOM = 4 * 2 ** 30  # with less free video memory the discriminators wait in system memory
 half = lambda: torch.autocast("cuda", dtype=torch.float16)
 _known = {}
 
@@ -71,73 +72,42 @@ def load_rows(folder):
     return kinds["real"] * times + kinds["made"] + kinds["mute"] * 4
 
 
-class Host:
-    """A module whose weights rest in system memory and visit the GPU on demand, or simply stay there."""
+class Side:
+    """Optimizer and loss scale of one network. An overflow in one must not hold back the others."""
 
-    def __init__(self, module, stay):
-        self.m, self.stay = module, stay
-        self.p = list(module.parameters())
-        self.home = [q.data.float().cuda() if stay else q.data.float().pin_memory() for q in self.p]
-        self.sum = [torch.zeros_like(h) for h in self.home]
-        for q, h in zip(self.p, self.home):
-            q.data = h
-        for b in module.buffers():
-            b.data = b.data.cuda()
+    def __init__(self, module):
+        self.m, self.p = module, list(module.parameters())
+        self.opt = torch.optim.AdamW(self.p, LR, betas=(.8, .99), eps=1e-9, fused=True)
+        self.scale, self.good, self.skipped = 1024.0, 0, 0
 
-    def load(self, grad):
-        for q, h in zip(self.p, self.home):
-            q.data = h if self.stay else h.cuda(non_blocking=True)
-            q.requires_grad_(grad)
-        return self.m
+    def move(self, where):
+        """Weights and optimizer memory to the GPU for this network's turn, or back."""
+        for p in self.p:
+            p.data = p.data.to(where, non_blocking=where == "cuda")
+        for q in self.opt.state.values():
+            for k in ("exp_avg", "exp_avg_sq"):
+                q[k] = q[k].to(where, non_blocking=where == "cuda")
 
-    def unload(self):
-        got = [(s, q.grad.float() if self.stay else q.grad.float().cpu()) for q, s in zip(self.p, self.sum) if q.grad is not None]
-        if got:
-            torch._foreach_add_(*map(list, zip(*got)))
-        for q, h in zip(self.p, self.home):
-            q.grad, q.data = None, h
-
-
-class Optim:
-    def __init__(self, hosts):
-        self.hosts = hosts
-        self.params = [torch.nn.Parameter(h) for x in hosts for h in x.home]
-        self.opt = torch.optim.AdamW(self.params, LR, betas=(.8, .99), eps=1e-9, fused=True)
-
-    def step(self, scale):
-        sums = [s for x in self.hosts for s in x.sum]
-        ok = bool(torch.isfinite(torch.stack(torch._foreach_norm(sums, float("inf")))).all())
-        if ok:
-            torch._foreach_div_(sums, scale)
-            for p, s in zip(self.params, sums):
-                p.grad = s
+    def step(self):
+        grads = [p.grad for p in self.p if p.grad is not None]
+        if bool(torch.isfinite(torch.stack(torch._foreach_norm(grads, float("inf")))).all()):
+            torch._foreach_div_(grads, self.scale)
             self.opt.step()
-        for p in self.params:
-            p.grad = None
-        torch._foreach_zero_(sums)
-        return ok
-
-
-class Scale:
-    def __init__(self, value=1024.0):
-        self.value, self.good, self.skipped = value, 0, 0
-
-    def update(self, ok):
-        self.good = self.good + 1 if ok else 0
-        if not ok:
-            self.value = max(1.0, self.value / 2)
+            self.good += 1
+            if self.good >= 200:
+                self.scale, self.good = min(65536.0, self.scale * 2), 0
+        else:
+            self.scale, self.good = max(1.0, self.scale / 2), 0
             self.skipped += 1
-        elif self.good >= 200:
-            self.value, self.good = min(65536.0, self.value * 2), 0
+        self.opt.zero_grad(set_to_none=True)
 
+    def state(self):
+        return dict(m=self.m.state_dict(), opt=self.opt.state_dict(), scale=(self.scale, self.good, self.skipped))
 
-def rng():
-    return torch.get_rng_state(), torch.cuda.get_rng_state()
-
-
-def replay(state):
-    torch.set_rng_state(state[0])
-    torch.cuda.set_rng_state(state[1])
+    def restore(self, q):
+        self.m.load_state_dict(q["m"])
+        self.opt.load_state_dict(q["opt"])
+        self.scale, self.good, self.skipped = q["scale"]
 
 
 def to_gpu(part):
@@ -149,8 +119,7 @@ def to_gpu(part):
 
 
 def main():
-    folder, out, steps, small = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4] == "small"
-    B, CLIPS, MICRO = 6, 2 if small else 6, 3 if small else 6
+    folder, out, steps = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(1234)
     random.seed(1234)
@@ -158,121 +127,103 @@ def main():
     g, d = Synthesizer(**SYNTH, is_half=True), Discriminators()
     g.load_state_dict(torch.load(paths.file(paths.MAKE[0]), map_location="cpu", weights_only=True)["model"])
     d.load_state_dict(torch.load(paths.file(paths.MAKE[1]), map_location="cpu", weights_only=True)["model"])
-    g.train(), d.train()
-    G, S = Host(g, not small), [Host(x, not small) for x in d.discriminators]
-    og, od = Optim([G]), Optim(S)
-    # Loss scales for half precision, one per side: an overflow in one must not weaken the other.
-    sg, sd = Scale(), Scale()
+    G, D = Side(g.float().cuda().train()), [Side(x.float().cuda().train()) for x in d.discriminators]
+    sides = [G, *D]
+    turns = "turns" in sys.argv[4:] or torch.cuda.mem_get_info()[0] < ROOM - torch.cuda.memory_reserved()
+    calm = [p.data.cpu() for p in G.p]
     order, step, epoch, resume = [], 0, 0, out / "resume.pt"
     if resume.exists():
         q = torch.load(resume, map_location="cpu", weights_only=False)
         step, order, epoch = q["step"], q["order"], q["epoch"]
         random.setstate(q["draw"])
-        replay(q["torch"])
-        for host, home in zip([G, *S], q["home"]):
-            for h, v in zip(host.home, home):
-                h.copy_(v)
-        og.opt.load_state_dict(q["og"])
-        od.opt.load_state_dict(q["od"])
-        for s, v in zip((sg, sd), q["scale"]):
-            s.value, s.good, s.skipped = v
+        torch.set_rng_state(q["torch"][0])
+        torch.cuda.set_rng_state(q["torch"][1])
+        for side, v in zip(sides, q["sides"]):
+            side.restore(v)
+        calm = q["calm"]
         del q
     print(f"{len(clips)} rows, {sum(len(c[0]) for c in clips) / 100:.0f} s, from step {step}", flush=True)
-    first, spent, before = step, 0.0, time.time()
+    if turns:
+        for s in D:
+            s.move("cpu")
+        torch.cuda.empty_cache()
+    print("turns" if turns else "all on the GPU", flush=True)
+    first, spent, before, total = step, 0.0, time.time(), 0
     while step < steps:
-        if len(order) < B:
+        if len(order) < BATCH:
             more = list(range(len(clips)))
             random.shuffle(more)
             order += more
             epoch += 1
-            for o in (og.opt, od.opt):
-                for pg in o.param_groups:
+            for side in sides:
+                for pg in side.opt.param_groups:
                     pg["lr"] = LR * DECAY ** (epoch - 1)
-        # Similar lengths go through the generator together, so little is wasted on padding.
-        batch, order = sorted((clips[i] for i in order[:B]), key=lambda c: len(c[0])), order[B:]
-        groups = [batch[i:i + CLIPS] for i in range(0, B, CLIPS)]
-        frames = sum(len(c[0]) for c in batch)
-        log = dict.fromkeys(("disc", "gen", "fm", "mel", "kl"), 0.0)
+        batch, order = [clips[i] for i in order[:BATCH]], order[BATCH:]
 
-        # 1. What the generator says now.
-        states, fake, real = [], [], []
-        G.load(False)
-        for part in groups:
-            states.append(rng())
-            with torch.no_grad(), half():
-                y, ids, *_ = g(*to_gpu(part))
-            fake.append(y)
-            real += [c[4][:, i * HOP:i * HOP + SEG][None].cuda() for c, i in zip(part, ids.tolist())]
-        after = rng()
-        G.unload()
-        fake, real = torch.cat(fake), torch.cat(real)
+        # 1. The generator speaks.
+        x = to_gpu(batch)
+        with half():
+            fake, ids, _, mask, (z, z_p, m_p, logs_p, m_q, logs_q) = g(*x)
+            target = commons.slice_segments(to_mel(x[4]), ids, SEG // HOP).float()
+        real = torch.stack([c[4][:, i * HOP:i * HOP + SEG] for c, i in zip(batch, ids.tolist())]).cuda()
+        voice = fake.detach()
+        kl = kl_loss(z_p, logs_q, m_p, logs_p, mask)
+        got = fake.detach().float().squeeze(1).requires_grad_(True)
+        mel = F.l1_loss(target, to_mel(spectrum(got))) * 45
+        back = torch.autograd.grad(mel * G.scale, got)[0][:, None]
 
-        # 2. Discriminators, one at a time.
-        parts = [slice(i, i + MICRO) for i in range(0, B, MICRO)]
-        for s in S:
-            s.load(True)
-            for k in parts:
-                with half():
-                    r, f = s.m(real[k])[0].float(), s.m(fake[k])[0].float()
-                w = len(real[k]) / B
-                loss = (torch.mean((1 - r) ** 2) + torch.mean(f ** 2)) * w
-                log["disc"] += loss.item()
-                (loss * sd.value).backward()
-            s.unload()
-        sd.update(od.step(sd.value))
-
-        # 3. The gradient the updated discriminators send back to the audio.
-        back = torch.zeros_like(fake, dtype=torch.float32)
-        for s in S:
-            s.load(False)
-            for k in parts:
-                y = fake[k].detach().requires_grad_(True)
-                w = len(y) / B
-                with half():
-                    with torch.no_grad():
-                        fr = s.m(real[k])[1]
-                    said, fg = s.m(y)
-                gen = torch.mean((1 - said.float()) ** 2) * w
-                fm = 2 * w * sum(torch.mean(torch.abs(p.float() - q.float())) for p, q in zip(fr, fg))
-                log["gen"] += gen.item()
-                log["fm"] += fm.item()
-                back[k] += torch.autograd.grad((gen + fm) * sg.value, y)[0].float()
-                del fr, said, fg, gen, fm
-            s.unload()
-
-        # 4. Generator, a few clips at a time, with the same random draws as in step 1.
-        G.load(True)
-        for i, part in enumerate(groups):
-            replay(states[i])
-            x = to_gpu(part)
+        # 2. Each discriminator learns, then says how the voice should change.
+        logs = []
+        for s in D:
+            if turns:
+                s.move("cuda")
             with half():
-                y, ids, _, mask, (z, z_p, m_p, logs_p, m_q, logs_q) = g(*x)
-                target = commons.slice_segments(to_mel(x[4]), ids, SEG // HOP)
-            got = to_mel(spectrum(y.float().squeeze(1)))
-            mel = F.l1_loss(target.float(), got) * 45 * len(part) / B
-            kl = kl_loss(z_p, logs_q, m_p, logs_p, mask) * sum(len(c[0]) for c in part) / frames
-            log["mel"] += mel.item()
-            log["kl"] += kl.item()
-            torch.autograd.backward([y, (mel + kl) * sg.value], [back[i * CLIPS:i * CLIPS + len(part)].to(y.dtype), None])
-            del y, z, z_p, m_p, logs_p, m_q, logs_q, got, target, mel, kl
-        replay(after)
-        G.unload()
-        sg.update(og.step(sg.value))
+                r, f = s.m(torch.cat([real, voice]))[0].float().chunk(2)
+            loss = torch.mean((1 - r) ** 2) + torch.mean(f ** 2)
+            (loss * s.scale).backward()
+            s.step()
+            y = voice.clone().requires_grad_(True)
+            for p in s.p:
+                p.requires_grad_(False)
+            with half():
+                with torch.no_grad():
+                    fr = s.m(real)[1]
+                said, fg = s.m(y)
+            gen = torch.mean((1 - said.float()) ** 2)
+            fm = 2 * sum(torch.mean(torch.abs(p.float() - q.float())) for p, q in zip(fr, fg))
+            back += torch.autograd.grad((gen + fm) * G.scale, y)[0].float()
+            for p in s.p:
+                p.requires_grad_(True)
+            logs.append(torch.stack([loss.detach(), gen.detach(), fm.detach()]))
+            del r, f, loss, y, fr, said, fg, gen, fm
+            if turns:
+                s.move("cpu")
+
+        # 3. The generator learns from both.
+        torch.autograd.backward([fake, kl * G.scale], [back.to(fake.dtype), None])
+        total = total + torch.stack([*torch.stack(logs).sum(0), mel.detach(), kl.detach()])
+        del x, z, z_p, m_p, logs_p, m_q, logs_q, fake, voice, got, target, back, real, mel, kl, mask
+        G.step()
+        if step % CALM == 0:
+            keep = min(.998, (1 + step) / (10 + step)) ** CALM
+            torch._foreach_lerp_(calm, [p.data.cpu() for p in G.p], 1 - keep)
+
         step += 1
         now = time.time()
         spent, before = spent + min(30, now - before), now  # resting while somebody talks does not count
         if step % 10 == 0 or step == steps:
             progress(step / steps, f"{step} / {steps} 回 あと約{spent / (step - first) * (steps - step) / 60:.0f}分")
         if step % 100 == 0:
-            print(f"step {step} {spent / (step - first):.3f} s/step scale {sg.value:.0f}/{sd.value:.0f} skipped {sg.skipped}/{sd.skipped} peak {torch.cuda.max_memory_reserved() >> 20} MiB "
-                  + " ".join(f"{k}={v:.3f}" for k, v in log.items()), flush=True)
-        if step % (steps // SAVES) == 0:
-            save_file({k: v.half().cpu().contiguous().clone() for k, v in g.state_dict().items() if "enc_q" not in k}, out / f"step_{step:05d}.safetensors")
+            print(f"step {step} {spent / (step - first):.3f} s/step scale {G.scale:.0f} skipped {G.skipped}/{sum(s.skipped for s in D)} peak {torch.cuda.max_memory_reserved() >> 20} MiB "
+                  + " ".join(f"{k}={float(v):.3f}" for k, v in zip(("disc", "gen", "fm", "mel", "kl"), total / 100)), flush=True)
+            total = 0
         if step % 250 == 0 and step < steps:
-            state = dict(step=step, order=order, epoch=epoch, draw=random.getstate(), torch=rng(), home=[x.home for x in [G, *S]], og=og.opt.state_dict(), od=od.opt.state_dict(),
-                         scale=[(q.value, q.good, q.skipped) for q in (sg, sd)])
-            torch.save(state, out / "resume.tmp")
+            torch.save(dict(step=step, order=order, epoch=epoch, draw=random.getstate(), torch=(torch.get_rng_state(), torch.cuda.get_rng_state()), sides=[s.state() for s in sides], calm=calm), out / "resume.tmp")
             (out / "resume.tmp").replace(resume)
+    for p, c in zip(G.p, calm):
+        p.data.copy_(c)
+    save_file({k: v.half().cpu().contiguous().clone() for k, v in g.state_dict().items() if "enc_q" not in k}, out / "part")
+    (out / "part").replace(out / "voice.safetensors")
     resume.unlink(missing_ok=True)
 
 

@@ -244,20 +244,18 @@ function page(n) {
   ['page-voice', 'page-me', 'page-make'].forEach((id, i) => { $(id).hidden = i !== n; });
   document.querySelectorAll('.steps li').forEach((li, i) => li.classList.toggle('now', i === n));
 }
-$('to-me').onclick = () => page(1); // Free video memory each way needs, in MB (measured, with a little room).
-const NEED = { fast: 4600, small: 3300 };
-for (const k in NEED) $('need-' + k).textContent = MB(NEED[k]);
+$('to-me').onclick = () => page(1); 
+const NEED = 3380; // MB of free video memory for making a voice (measured, with a little room)
+$('need').textContent = MB(NEED);
 $('to-make').onclick = () => {
   page(2); $('name').focus();
-  const free = state.gpu?.free ?? 0;
-  document.querySelector(`[name=mode][value=${free >= NEED.fast ? 'fast' : 'small'}]`).checked = true;
-  $('need-note').textContent = free < NEED.small ? '今の空きVRAMでは足りないかもしれません。ゲームなど、ほかのアプリを閉じてから始めてください。' : '';
+  $('need-note').textContent = state.gpu && state.gpu.free < NEED ? '今の空きVRAMでは足りないかもしれません。ゲームなど、ほかのアプリを閉じてから始めてください。' : '';
 };
 $('back-voice').onclick = () => page(0); $('back-me').onclick = () => page(1);
 $('add').onclick = act(async () => { if (live.running) await stop(); making = true; page(0); draw(); });
 $('maker-close').onclick = () => { making = false; draw(); };
 $('page-make').onsubmit = act(async () => {
-  await api('voices', 'POST', { name: $('name').value, consent: $('consent').checked, mode: new FormData($('page-make')).get('mode') });
+  await api('voices', 'POST', { name: $('name').value, consent: $('consent').checked });
   good.voice = good.me = false; $('consent').checked = false; $('name').value = '';
   for (const k of ['voice', 'me']) { $(k + '-audio').hidden = true; $(k + '-result').replaceChildren(); $(k + '-record-text').textContent = ''; }
   making = false; page(0); ready(); await refresh();

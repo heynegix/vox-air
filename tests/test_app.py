@@ -139,7 +139,7 @@ def test_voice_list(app):
 def test_making_needs_recordings_and_consent(app, monkeypatch):
     started = []
     monkeypatch.setattr(jobs.Maker, "start", lambda self, vid: started.append(vid))
-    body = dict(name="声", consent=True, mode="fast")
+    body = dict(name="声", consent=True)
     assert "音声を選んで" in app.post("/api/voices", json=body).json()["detail"]
     r = app.post("/api/recording/voice", content=recording()).json()
     assert r["ok"] and r["speech"] > 5
@@ -183,7 +183,7 @@ def test_a_crashed_job_says_so(app, monkeypatch):
     maker = app.app.state.maker
     work = paths.WORK / "0123456789ab"
     work.mkdir(parents=True)
-    (work / "job.json").write_text(json.dumps(dict(id=work.name, name="声", mode="fast")))
+    (work / "job.json").write_text(json.dumps(dict(id=work.name, name="声")))
     real = subprocess.Popen
     monkeypatch.setattr(jobs.subprocess, "Popen", lambda c, **k: real([sys.executable, "-c", "raise SystemExit(1)"], **k))
     maker.start(work.name)
@@ -199,3 +199,35 @@ def test_unused_recordings_are_removed_at_the_next_start(app):
     (paths.WORK / "0123456789ab" / "job.json").write_text("{}")
     library.tidy()
     assert [f.name for f in paths.WORK.iterdir()] == ["0123456789ab"]
+
+
+def test_more_readers_only_where_they_fit(monkeypatch):
+    from types import SimpleNamespace as N
+    from voxair.make import speak
+
+    def fit(gpu, ram, cores, lines=100):
+        monkeypatch.setattr(speak.torch.cuda, "mem_get_info", lambda: (gpu * 2 ** 30, 0))
+        monkeypatch.setattr(speak.psutil, "virtual_memory", lambda: N(available=ram * 2 ** 30))
+        monkeypatch.setattr(speak.os, "cpu_count", lambda: cores)
+        return speak.readers(lines)
+    assert fit(3.3, 30, 16) == 1
+    assert fit(7.5, 30, 16) == 2
+    assert fit(22, 9, 16) == 1
+    assert fit(22, 60, 16) == 3
+    assert fit(22, 60, 16, lines=8) == 1
+
+
+def test_making_ends_when_the_app_is_killed(tmp_path):
+    import subprocess
+    import sys
+
+    import psutil
+    child = "import threading, time, os; from voxair.make.run import stay_with; threading.Thread(target=stay_with, args=[os.getppid()], daemon=True).start(); print(os.getpid(), flush=True); time.sleep(60)"
+    app = subprocess.Popen([sys.executable, "-c", f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(60)"],
+                           stdout=subprocess.PIPE, text=True, cwd=paths.ROOT)
+    pid = int(app.stdout.readline())
+    assert psutil.pid_exists(pid)
+    app.kill()
+    app.wait()
+    gone, alive = psutil.wait_procs([psutil.Process(pid)] if psutil.pid_exists(pid) else [], 15)
+    assert not alive
